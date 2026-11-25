@@ -4,15 +4,79 @@ on:
   push:
     branches:
       - main
+    paths:
+      - "FASTapi_handsON/**"
+      - ".github/workflows/docker-publish.yml"
 
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  WORKING_DIR: ./FASTapi_handsON
+  IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/fastapi-todo
+
 jobs:
-  build-and-push:
+  # ---------------------------------------------------------------------
+  # Stage 1: automated tests (must pass before anything is built/pushed)
+  # ---------------------------------------------------------------------
+  test:
+    name: Run automation tests
     runs-on: ubuntu-latest
+
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    defaults:
+      run:
+        working-directory: ./FASTapi_handsON
+
+    env:
+      MONGO_URI: mongodb://localhost:27017
+      MONGO_DB: todo_test_db
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: FASTapi_handsON/requirements*.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Verify MongoDB is reachable
+        run: |
+          python -c "from pymongo import MongoClient; MongoClient('mongodb://localhost:27017', serverSelectionTimeoutMS=10000).admin.command('ping'); print('MongoDB is up')"
+
+      - name: Run automation tests
+        run: pytest automationTesting.py -v
+
+  # ---------------------------------------------------------------------
+  # Stage 2: build the image and push it to Docker Hub
+  # ---------------------------------------------------------------------
+  build-and-push:
+    name: Build and push Docker image
+    needs: test
+    runs-on: ubuntu-latest
+
+    env:
+      IMAGE_NAME: ${{ secrets.DOCKERHUB_USERNAME }}/fastapi-todo
 
     steps:
       # 1. Download GitHub repository code
@@ -37,4 +101,8 @@ jobs:
           context: ./FASTapi_handsON
           file: ./FASTapi_handsON/Dockerfile
           push: true
-          tags: gerrordev/fastapi-health:latest
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
